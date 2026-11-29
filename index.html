@@ -113,6 +113,10 @@
   }
   .row-act.edit { background: #8E8E93; }
   .row-act.stop { background: var(--red); }
+  .row-act.block { background: #5B6B8C; }
+  .routine-row.blocked .label, .routine-row.blocked .label-col, .routine-row.blocked .oneoff-badge, .routine-row.blocked .memo-dot, .routine-row.blocked .sun { opacity: .38; }
+  .routine-row.blocked .check { opacity: .35; border-style: dashed; }
+  .block-badge { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; font-size: 11px; font-weight: 700; color: #4A5A7A; background: rgba(91,107,140,.13); border-radius: 6px; padding: 2px 6px; margin-left: 6px; }
   .routine-row {
     display: flex; align-items: center; gap: 12px;
     padding: 13px 14px; background: var(--card); position: relative;
@@ -719,7 +723,7 @@
   }
 
   // ---------- バージョン ----------
-  const APP_VERSION = '2.26.0';
+  const APP_VERSION = '2.27.0';
   // ---------- テーマカラー ----------
   const THEMES = {
     green:  '#0FA968',
@@ -981,16 +985,18 @@
   const handleSVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 8h16M4 16h16"/></svg>';
   const chevSVG = '<svg width="9" height="16" viewBox="0 0 9 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1l6 7-6 7"/></svg>';
   const memoSVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h14M5 12h14M5 18h9"/></svg>';
+  const lockSVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
   function rowHTML(item, withActions = true, pinned = false) {
     const done = isDone(item);
     const reorder = state.reordering;
     return '<div class="row-wrap">' +
       (withActions && !reorder ?
         '<div class="row-actions">' +
+          (item.freq === 'monthly' && !done ? '<button class="row-act block" data-act="block">' + (item.blocked ? '解除' : 'ブロック') + '</button>' : '') +
           '<button class="row-act edit" data-act="edit">編集</button>' +
           '<button class="row-act stop" data-act="stop">やめる</button>' +
         '</div>' : '') +
-      '<div class="routine-row' + (done ? ' done' : '') + (!done && item.freq === 'monthly' && item.lateMonth && new Date().getDate() <= 14 ? ' early' : '') + (!done && item.freq === 'daily' && isRestDay() ? ' rest' : '') + '" data-id="' + item.id + '">' +
+      '<div class="routine-row' + (done ? ' done' : '') + (!done && item.freq === 'monthly' && item.blocked ? ' blocked' : (!done && item.freq === 'monthly' && item.lateMonth && new Date().getDate() <= 14 ? ' early' : '')) + (!done && item.freq === 'daily' && isRestDay() ? ' rest' : '') + '" data-id="' + item.id + '">' +
         (reorder ? '' : '<span class="check">' + checkSVG + '</span>') +
         (item.slot === 'morning' ? '<span class="sun">' + sunSVG + '</span>' : '') +
         (item.slot === 'night' ? '<span class="sun">' + moonSVG + '</span>' : '') +
@@ -1002,6 +1008,7 @@
         (pinned ? '<span class="tab-tag">' + FREQ_LABEL[item.freq] + '</span>' : '') +
         (pinned && soonDays(item) >= 4 ? '<span class="stale-tag">' + soonDays(item) + '日目</span>' : '') +
         (item.freq === 'yearly' && item.oneOff ? '<span class="oneoff-badge">1回</span>' : '') +
+        (item.freq === 'monthly' && item.blocked && !done ? '<span class="block-badge">' + lockSVG + 'ブロック中</span>' : '') +
         (item.freq === 'monthly' && item.lateMonth ? '<span class="oneoff-badge">中盤〜</span>' : '') +
         (item.freq === 'once' && item.dueDate
           ? (() => {
@@ -1053,7 +1060,7 @@
   }
 
   function pendingCount(freq) {
-    return orderedItems(freq).filter((i) => !isDone(i)).length;
+    return orderedItems(freq).filter((i) => !isDone(i) && !(i.freq === 'monthly' && i.blocked)).length;   // ブロック中は催促しない
   }
   function renderReminders(scroll) {
     const rows = [];
@@ -1223,6 +1230,7 @@
   // ---------- 行操作 ----------
   async function toggleItem(item, rerender) {
     const willComplete = !isDone(item);
+    if (willComplete && item.freq === 'monthly' && item.blocked) { showToast('ブロック中です。スワイプで解除できます'); return; }
     item.donePeriod = willComplete ? periodKeyOf(item) : null;
     if (!willComplete && item.doneNext === periodKey(item.freq)) item.doneNext = null;   // 去年のうちに先に済ませた分も外す
     // 単発: 完了時刻を記録（翌日の終わりまでグレーで残し、その後で過去へ）
@@ -1324,6 +1332,10 @@
       closeSwipedRow();
       if (act.dataset.act === 'edit') {
         openSheet(item);
+      } else if (act.dataset.act === 'block') {
+        item.blocked = !item.blocked; item.updatedAt = Date.now();
+        haptic(10); await put('items', item); renderList();
+        showToast(item.blocked ? '「' + item.title + '」をブロックしました' : '「' + item.title + '」のブロックを解除しました');
       } else {
         await archiveItem(item);
       }
@@ -1335,6 +1347,7 @@
     if (swipedRow) { closeSwipedRow(); return; }  // 開いてる行を閉じるだけ
     const item = state.items.find((i) => i.id === row.dataset.id);
     if (item && offSeason(item)) { showToast('「' + item.title + '」は' + item.seasonFrom + '月からです'); return; }
+    if (item && item.freq === 'monthly' && item.blocked && !isDone(item)) { haptic(6); showToast('ブロック中です。スワイプで解除できます'); return; }
     if (item) await requestToggle(item, renderList);
   });
 
@@ -1392,7 +1405,7 @@
   bindLongPress($('#morningList'));
 
   // ---------- スワイプ（左スワイプで編集／やめる） ----------
-  const ACTION_W = 152;
+  const actW = (row) => { const a = row && row.parentNode.querySelector('.row-actions'); return a ? a.offsetWidth : 152; };
   let swipedRow = null, sw = null, suppressClick = false;
   function closeSwipedRow() {
     if (!swipedRow) return;
@@ -1407,7 +1420,7 @@
     if (!row) { closeSwipedRow(); return; }
     if (row.dataset.nextid) return;              // 来年の分はスワイプしない
     sw = { row, x: e.touches[0].clientX, y: e.touches[0].clientY,
-           base: swipedRow === row ? -ACTION_W : 0, dir: null, tx: 0, moved: false };
+           base: swipedRow === row ? -actW(row) : 0, dir: null, tx: 0, moved: false };
   }, { passive: true });
   scrollEl.addEventListener('touchmove', (e) => {
     if (!sw) return;
@@ -1421,7 +1434,7 @@
     if (sw.dir !== 'h') return;
     e.preventDefault();
     sw.moved = true;
-    sw.tx = Math.max(-ACTION_W - 16, Math.min(0, sw.base + dx));
+    sw.tx = Math.max(-actW(sw.row) - 16, Math.min(0, sw.base + dx));
     sw.row.style.transition = 'none';
     sw.row.style.transform = 'translateX(' + sw.tx + 'px)';
   }, { passive: false });
@@ -1431,7 +1444,7 @@
     sw = null;
     if (dir !== 'h') return;
     row.style.transition = '';
-    if (tx < -ACTION_W / 2) { row.style.transform = 'translateX(-' + ACTION_W + 'px)'; swipedRow = row; }
+    if (tx < -actW(row) / 2) { row.style.transform = 'translateX(-' + actW(row) + 'px)'; swipedRow = row; }
     else { row.style.transform = ''; if (swipedRow === row) swipedRow = null; }
     if (moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 350); }
   });
