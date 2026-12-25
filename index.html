@@ -201,20 +201,13 @@
   /* 5タブでもラベルが詰まらないように */
   .tabbar button .tab-label { white-space: nowrap; }
 
-  /* ---- 毎年: 来年の分（薄く表示・見るだけ） ---- */
-  .next-year-head { padding-top: 22px; }
-  .next-year-head span:last-child { font-weight: 500; color: var(--tertiary); }
-  .card-group.next-year .routine-row:not(.done) .label { color: var(--secondary); }
-  .card-group.off-season .routine-row .label { color: var(--secondary); }
-  .card-group.off-season .routine-row .check { opacity: .35; }
-  .card-group.off-season .routine-row { cursor: default; }
-  .card-group.next-year .routine-row:not(.done) .check { opacity: .7; }
-  .next-row {
-    display: flex; align-items: center; gap: 12px;
-    padding: 12px 14px; border-bottom: 0.5px solid var(--sep);
-  }
-  .next-row:last-child { border-bottom: 0; }
-  .next-row .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* ---- 毎年: 年ごとの見出し ---- */
+  .year-head { padding-top: 22px; }
+  .progress-line + .year-head { padding-top: 6px; }
+  .year-head.over span:first-child { color: var(--red); }
+  .routine-row.wait { cursor: default; }
+  .routine-row.wait .label { color: var(--secondary); }
+  .routine-row.wait .check { opacity: .35; }
 
   /* ---- 近日中にやる（全タブの一番上） ---- */
   .soon-head { padding-top: 2px; color: var(--green); }
@@ -650,7 +643,7 @@
         <select id="seasonFrom"></select><span>月から</span>
         <select id="seasonTo"></select><span>月まで</span>
       </div>
-      <div style="font-size:12px; color:var(--secondary); padding:6px 4px 0; line-height:1.6;">この期間のどこかで1回やればOK。年をまたいでも大丈夫です（例：8月〜2月）。期間外は一覧の下に「期間外」として出ます。</div>
+      <div style="font-size:12px; color:var(--secondary); padding:6px 4px 0; line-height:1.6;">この期間のどこかで1回やればOK。年をまたいでも大丈夫です（例：8月〜2月）。期間が始まるまでは「○年○月から」とうすく出ます。</div>
     </div>
   </div>
   <div id="dateWrap" style="margin-bottom:16px; display:none;">
@@ -723,7 +716,7 @@
   }
 
   // ---------- バージョン ----------
-  const APP_VERSION = '2.27.0';
+  const APP_VERSION = '2.28.0';
   // ---------- テーマカラー ----------
   const THEMES = {
     green:  '#0FA968',
@@ -785,14 +778,15 @@
   // ダブルタップ判定を挟んでチェックを実行
   const DOUBLE_MS = 320;
   let lastTap = { id: null, t: 0 };
-  async function requestToggle(item, rerender) {
-    if (tapMode() === 'single') { await toggleItem(item, rerender); return; }
+  async function requestToggle(item, rerender, key) {
+    if (tapMode() === 'single') { await toggleItem(item, rerender, key); return; }
+    const tapId = item.id + (key ? ':' + key : '');
     const now = Date.now();
-    if (lastTap.id === item.id && now - lastTap.t < DOUBLE_MS) {
+    if (lastTap.id === tapId && now - lastTap.t < DOUBLE_MS) {
       lastTap = { id: null, t: 0 };
-      await toggleItem(item, rerender);
+      await toggleItem(item, rerender, key);
     } else {
-      lastTap = { id: item.id, t: now };
+      lastTap = { id: tapId, t: now };
       haptic(6);   // 1回目: 受け付けた合図
     }
   }
@@ -821,7 +815,6 @@
     if (freq === 'once') return 'once';   // 単発は期間なし（完了したら過去へ移る）
     return d.getFullYear() + '-' + pad(d.getMonth() + 1);
   }
-  // 毎年のタスクは、来年の分を先に済ませられる（doneNext に来年の年を入れる。年が変わるとそのまま「完了」になる）
   // 毎年のうち「期間で1回」（例：8月〜2月）。seasonFrom/seasonTo は月（年をまたいでもよい）
   const isSeason = (i) => i.freq === 'yearly' && !!i.seasonFrom && !!i.seasonTo;
   function inSeason(i, d = new Date()) {
@@ -837,12 +830,43 @@
     else sy = m >= f ? y : (m <= t ? y - 1 : y);
     return 's' + sy + '-' + pad(f);
   }
-  // 期間の終わりまで何か月か（終わりの月＝0）
-  function monthsToSeasonEnd(i, d = new Date()) { const m = d.getMonth() + 1; return (i.seasonTo - m + 12) % 12; }
   const periodKeyOf = (item, d = new Date()) => isSeason(item) ? seasonKey(item, d) : periodKey(item.freq, d);
-  function isDone(item) { const k = periodKeyOf(item); return item.donePeriod === k || (item.freq === 'yearly' && !isSeason(item) && item.doneNext === k); }
-  const nextYearKey = () => String(new Date().getFullYear() + 1);
-  const isDoneNext = (item) => item.doneNext === nextYearKey();
+  // 毎年のタスクは「何年の分か」ごとに完了を持つ（doneKeys）。donePeriod / doneNext も今までどおり書いておく
+  const doneKeysOf = (i) => new Set([...(Array.isArray(i.doneKeys) ? i.doneKeys : []), i.donePeriod, i.doneNext].filter(Boolean));
+  function setDoneKey(i, key, on) {
+    const ks = doneKeysOf(i); if (on) ks.add(key); else ks.delete(key);
+    const cur = periodKeyOf(i), next = String(new Date().getFullYear() + 1);
+    i.doneKeys = [...ks].sort();
+    i.donePeriod = ks.has(cur) ? cur : null;
+    i.doneNext = !isSeason(i) && ks.has(next) ? next : null;
+  }
+  // 毎年のタスクの「回」：今月から1年のあいだに来る1回と、それより前でまだ終わっていない回
+  //   kind: 'over'（過ぎた）/ 'now' / 'wait'（期間がまだ始まっていない）　 rank: 年*12+月（並び順）
+  function yearOccs(i, d = new Date()) {
+    const Y = d.getFullYear(), now = Y * 12 + d.getMonth() + 1, done = doneKeysOf(i), out = [];
+    const b0 = i.occFrom || i.createdAt, bd = b0 ? new Date(b0) : new Date(Y - 1, 0, 1);
+    const base = bd.getFullYear() * 12 + bd.getMonth() + 1;   // 登録より前の回は出さない
+    const season = isSeason(i), m = season ? i.seasonFrom : (i.dueMonth || 12);
+    const len = season ? (i.seasonTo - i.seasonFrom + 12) % 12 : 0;
+    for (let y = Math.min(bd.getFullYear(), Y) - 1; y <= Y + 1; y++) {
+      const start = y * 12 + m, end = start + len, key = season ? 's' + y + '-' + pad(m) : String(y), isD = done.has(key);
+      if (end < now) { if (!isD && end >= base) out.push({ key, start, end, rank: end, kind: 'over', done: false }); continue; }
+      out.push({ key, start, end, rank: start > now && season ? start : end, kind: season && start > now ? 'wait' : 'now', done: isD });
+      break;
+    }
+    return out.map((o) => {
+      const ym = (n) => Math.floor((n - 1) / 12) + '年' + ((n - 1) % 12 + 1) + '月';
+      o.year = Math.floor((o.rank - 1) / 12);
+      o.label = season ? (o.kind === 'wait' ? ym(o.start) + 'から' : ym(o.end) + 'まで') : i.dueMonth ? ym(o.end) : o.year + '年中';
+      const left = o.end - now;
+      o.state = o.done || o.kind === 'wait' ? '' : o.kind === 'over' ? 'over'
+        : season ? (left === 0 ? 'over' : left === 1 ? 'soon' : '') : (i.dueMonth && left === 0 ? 'soon' : '');
+      return o;
+    });
+  }
+  // いちばん先に片づける回（やり残しがあればそれ、なければこれからの回）
+  const focusOcc = (i) => { const l = yearOccs(i); return l.find((o) => !o.done) || l[l.length - 1]; };
+  function isDone(item) { return item.freq === 'yearly' ? focusOcc(item).done : item.donePeriod === periodKeyOf(item); }
 
   // ---------- State ----------
   const FREQS = ['daily', 'weekly', 'monthly', 'yearly', 'once'];
@@ -882,11 +906,8 @@
   // 時間帯: 'morning' | 'night' | null。朝→無指定→夜の順に並ぶ
   function slotRank(i) { return i.slot === 'morning' ? 0 : i.slot === 'night' ? 2 : 1; }
   function bySlotOrder(a, b) { return slotRank(a) - slotRank(b) || byOrder(a, b); }
-  // 毎年: 締め切り月が早い順（未設定は末尾）、同月内は手動順
-  function dueRank(i) {
-    if (isSeason(i)) { const m = new Date().getMonth() + 1; return m + monthsToSeasonEnd(i); }   // 期間の終わりが近い順に混ぜる
-    return i.dueMonth ? i.dueMonth : 99;
-  }
+  // 毎年: 期限が近い順（締め切り月なしは12月扱い）、同じ月の中は手動順
+  function dueRank(i) { return focusOcc(i).rank; }
   function byDueOrder(a, b) { return dueRank(a) - dueRank(b) || byOrder(a, b); }
   // 単発: 期限日（YYYY-MM-DD）の近い順
   function ymd(d = new Date()) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
@@ -937,28 +958,13 @@
     // 期間外のもの（例：8月〜2月のタスクの3〜7月）は数に入れず、下に別で出す
     return activeItems().filter((i) => i.freq === freq && !onceExpired(i) && !offSeason(i)).sort(sortFor(freq));
   }
-  function offSeasonItems() {
-    return activeItems().filter((i) => offSeason(i)).sort((a, b) => ((a.seasonFrom - (new Date().getMonth() + 1) + 12) % 12) - ((b.seasonFrom - (new Date().getMonth() + 1) + 12) % 12) || byOrder(a, b));
+  // 毎年タブに並べる回の一覧（期限が近い順）
+  function yearRows() {
+    return activeItems().filter((i) => i.freq === 'yearly')
+      .flatMap((item) => yearOccs(item).map((o) => ({ item, o })))
+      .sort((a, b) => a.o.rank - b.o.rank || byOrder(a.item, b.item));
   }
-  // 期限の状態: 'over'=過ぎた / 'soon'=今月 / '' =まだ先・未設定
-  function dueState(item, d = new Date()) {
-    if (isSeason(item)) { if (!inSeason(item, d)) return ''; const left = monthsToSeasonEnd(item, d); return left === 0 ? 'over' : left === 1 ? 'soon' : ''; }
-    if (!item.dueMonth) return '';
-    const m = d.getMonth() + 1;
-    if (item.dueMonth < m) return 'over';
-    if (item.dueMonth === m) return 'soon';
-    return '';
-  }
-  // 毎年: 来年の締め切り月まで何か月か（今月=10、締め切り3月 → 2+3=5）
-  const NEXT_YEAR_WINDOW = 6;
-  function monthsToNextYear(item, d = new Date()) {
-    return (12 - (d.getMonth() + 1)) + item.dueMonth;
-  }
-  function nextYearPreview(d = new Date()) {
-    return activeItems()
-      .filter((i) => i.freq === 'yearly' && i.dueMonth && monthsToNextYear(i, d) <= NEXT_YEAR_WINDOW)
-      .sort(byDueOrder);
-  }
+  const isPinnedRow = (x) => isPinned(x.item) && focusOcc(x.item).key === x.o.key;
   // 近日中にやる: 毎月・毎年・単発だけ。未完了のあいだ全タブの一番上に出す
   const SOON_FREQS = ['monthly', 'yearly', 'once'];
   function isPinned(i) { return !!i.soon && SOON_FREQS.includes(i.freq) && !i.archivedAt && !isDone(i); }
@@ -986,8 +992,9 @@
   const chevSVG = '<svg width="9" height="16" viewBox="0 0 9 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1l6 7-6 7"/></svg>';
   const memoSVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h14M5 12h14M5 18h9"/></svg>';
   const lockSVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
-  function rowHTML(item, withActions = true, pinned = false) {
-    const done = isDone(item);
+  function rowHTML(item, withActions = true, pinned = false, occ = null) {
+    if (item.freq === 'yearly' && !occ) occ = focusOcc(item);
+    const done = occ ? occ.done : isDone(item);
     const reorder = state.reordering;
     return '<div class="row-wrap">' +
       (withActions && !reorder ?
@@ -996,7 +1003,7 @@
           '<button class="row-act edit" data-act="edit">編集</button>' +
           '<button class="row-act stop" data-act="stop">やめる</button>' +
         '</div>' : '') +
-      '<div class="routine-row' + (done ? ' done' : '') + (!done && item.freq === 'monthly' && item.blocked ? ' blocked' : (!done && item.freq === 'monthly' && item.lateMonth && new Date().getDate() <= 14 ? ' early' : '')) + (!done && item.freq === 'daily' && isRestDay() ? ' rest' : '') + '" data-id="' + item.id + '">' +
+      '<div class="routine-row' + (done ? ' done' : '') + (!done && item.freq === 'monthly' && item.blocked ? ' blocked' : (!done && item.freq === 'monthly' && item.lateMonth && new Date().getDate() <= 14 ? ' early' : '')) + (!done && item.freq === 'daily' && isRestDay() ? ' rest' : '') + (occ && occ.kind === 'wait' ? ' wait' : '') + '" data-id="' + item.id + '"' + (occ ? ' data-occ="' + occ.key + '"' : '') + '>' +
         (reorder ? '' : '<span class="check">' + checkSVG + '</span>') +
         (item.slot === 'morning' ? '<span class="sun">' + sunSVG + '</span>' : '') +
         (item.slot === 'night' ? '<span class="sun">' + moonSVG + '</span>' : '') +
@@ -1005,7 +1012,7 @@
           ? '<span class="label-col"><span class="label"></span><span class="sub">締切 ' + fmtShort(item.dueDate) + '</span></span>'
           : '<span class="label"></span>') +
         ((item.memo || '').trim() && !reorder ? '<span class="memo-dot" aria-label="メモあり">' + memoSVG + '</span>' : '') +
-        (pinned ? '<span class="tab-tag">' + FREQ_LABEL[item.freq] + '</span>' : '') +
+        (pinned && !occ ? '<span class="tab-tag">' + FREQ_LABEL[item.freq] + '</span>' : '') +
         (pinned && soonDays(item) >= 4 ? '<span class="stale-tag">' + soonDays(item) + '日目</span>' : '') +
         (item.freq === 'yearly' && item.oneOff ? '<span class="oneoff-badge">1回</span>' : '') +
         (item.freq === 'monthly' && item.blocked && !done ? '<span class="block-badge">' + lockSVG + 'ブロック中</span>' : '') +
@@ -1018,10 +1025,7 @@
               }
               const o = onceDue(item); return '<span class="due-badge ' + o.state + '">' + o.text + '</span>';
             })() : '') +
-        (item.freq === 'yearly' && item.dueMonth
-          ? '<span class="due-badge ' + (isDone(item) ? '' : dueState(item)) + '">' + item.dueMonth + '月</span>' : '') +
-        (isSeason(item)
-          ? '<span class="due-badge ' + (isDone(item) || offSeason(item) ? '' : dueState(item)) + '">' + (offSeason(item) ? item.seasonFrom + '月から' : item.seasonFrom + '〜' + item.seasonTo + '月') + '</span>' : '') +
+        (occ ? '<span class="due-badge ' + occ.state + '">' + occ.label + '</span>' : '') +
         (reorder ? '<span class="handle" data-handle>' + handleSVG + '</span>'
                  : (withActions ? '<button class="edit-chev" data-act="edit" aria-label="編集">' + chevSVG + '</button>' : '')) +
       '</div>' +
@@ -1073,13 +1077,14 @@
       const n = pendingCount('monthly');
       if (n > 0) rows.push({ tab: 'monthly', label: '今月', n });
     }
-    // 毎年: 締め切り月が今月以前の未完了を優先。12月は締め切り未設定も含めて全部。
-    const yearlyPending = orderedItems('yearly').filter((i) => !isDone(i));
-    const dueNow = yearlyPending.filter((i) => dueState(i) !== '' && !isPinned(i));   // 近日中に出ているものは数えない
+    // 毎年: 過ぎたもの・今月のものを優先。12月は今年の残り（締め切り月なしも含む）を全部。
+    const yearlyPending = yearRows().filter((x) => !x.o.done && x.o.kind !== 'wait');
+    const dueNow = yearlyPending.filter((x) => x.o.state !== '' && !isPinnedRow(x));   // 近日中に出ているものは数えない
+    const inYear = yearlyPending.filter((x) => x.o.year <= new Date().getFullYear());
     if (dueNow.length > 0) {
       rows.push({ tab: 'yearly', label: '期限が来た', n: dueNow.length, custom: true });
-    } else if (yearRemindDue() && yearlyPending.length > 0) {
-      rows.push({ tab: 'yearly', label: '今年', n: yearlyPending.length });
+    } else if (yearRemindDue() && inYear.length > 0) {
+      rows.push({ tab: 'yearly', label: '今年', n: inYear.length });
     }
     // 単発: 期限を過ぎた・3日以内
     const onceNear = orderedItems('once').filter((i) => i.dueDate && !isDone(i) && daysUntil(targetOf(i)) <= 3 && !isPinned(i));
@@ -1105,7 +1110,7 @@
         '<span class="rm-text">' + (r.text
             ? r.text + ' <b>' + r.n + '件</b>'
             : r.custom
-            ? '今年のタスク、期限が来たものが <b>' + r.n + '件</b>'
+            ? '毎年のタスク、期限が来たものが <b>' + r.n + '件</b>'
             : r.label + 'の残り <b>' + r.n + '件</b>') + '</span>' +
         '<span class="rm-chev">›</span>';
       wrap.appendChild(b);
@@ -1121,6 +1126,29 @@
     } else { setRestDay(false); uiToast('お休みを取り消しました'); }
     renderList();
   });
+  // 毎年タブ：過ぎてまだのもの → 今月から1年（年ごとに見出し）
+  function renderYearly(scroll) {
+    const rows = yearRows(), d = new Date(), last = new Date(d.getFullYear(), d.getMonth() + 11, 1);
+    const ym = (x) => x.getFullYear() + '年' + (x.getMonth() + 1) + '月';
+    if (!rows.length) return 0;
+    scroll.insertAdjacentHTML('beforeend', '<div class="progress-line"><span>' + ym(d) + '〜' + ym(last) + '</span><span class="count">' + rows.filter((x) => x.o.done).length + ' / ' + rows.length + '</span></div>');
+    const listed = rows.filter((x) => !isPinnedRow(x));   // 近日中のものは上に出している
+    const section = (title, note, list, cls) => {
+      if (!list.length) return;
+      scroll.insertAdjacentHTML('beforeend', '<div class="section-header year-head ' + (cls || '') + '"><span>' + title + '</span><span>' + note + '</span></div>');
+      const g = document.createElement('div');
+      g.className = 'card-group';
+      for (const { item, o } of [...list.filter((x) => !x.o.done), ...list.filter((x) => x.o.done)]) {
+        g.insertAdjacentHTML('beforeend', rowHTML(item, true, false, o));
+        g.lastElementChild.querySelector('.label').textContent = item.title;
+      }
+      scroll.appendChild(g);
+    };
+    const over = listed.filter((x) => x.o.kind === 'over'), rest = listed.filter((x) => x.o.kind !== 'over');
+    section('過ぎたけど、まだのもの', over.length + '件', over, 'over');
+    for (const y of [...new Set(rest.map((x) => x.o.year))].sort()) section(y + '年', '', rest.filter((x) => x.o.year === y));
+    return rows.length;
+  }
   function renderList() {
     updateBadge();
     $('#navTitle').textContent = state.reordering ? '並べ替え' : TAB_TITLE[state.tab];
@@ -1166,6 +1194,7 @@
       return group;
     }
     for (const freq of freqsToShow) {
+      if (freq === 'yearly' && !state.reordering) { totalRendered += renderYearly(scroll); continue; }
       const items = orderedItems(freq);
       const doneCount = items.filter(isDone).length;
       const header = document.createElement('div');
@@ -1187,35 +1216,6 @@
         scroll.insertAdjacentHTML('beforeend', '<button class="rest-btn" data-rest="on">🌙 今日はお休みにする</button>');
       }
 
-      if (freq === 'yearly' && !state.reordering) {
-        const offs = offSeasonItems();
-        if (offs.length > 0) {
-          scroll.insertAdjacentHTML('beforeend',
-            '<div class="section-header next-year-head"><span>期間外</span><span>時期が来たら上に出ます</span></div>');
-          const g = document.createElement('div');
-          g.className = 'card-group off-season';
-          for (const it of offs) {
-            g.insertAdjacentHTML('beforeend', rowHTML(it));
-            g.lastElementChild.querySelector('.label').textContent = it.title;
-          }
-          scroll.appendChild(g);
-        }
-        const nexts = nextYearPreview();
-        if (nexts.length > 0) {
-          const y = new Date().getFullYear() + 1;
-          scroll.insertAdjacentHTML('beforeend',
-            '<div class="section-header next-year-head"><span>' + y + '年の分（半年以内）</span><span>先に済ませたらチェック</span></div>');
-          const g = document.createElement('div');
-          g.className = 'card-group next-year';
-          for (const it of nexts) {
-            const dn = isDoneNext(it);
-            g.insertAdjacentHTML('beforeend',
-              '<div class="routine-row next-row' + (dn ? ' done' : '') + '" data-nextid="' + it.id + '"><span class="check">' + checkSVG + '</span><span class="label"></span><span class="due-badge">' + (dn ? y + '年分 済み' : y + '年' + it.dueMonth + '月') + '</span></div>');
-            g.lastElementChild.querySelector('.label').textContent = it.title;
-          }
-          scroll.appendChild(g);
-        }
-      }
     }
 
     if (totalRendered === 0) {
@@ -1228,11 +1228,28 @@
   }
 
   // ---------- 行操作 ----------
-  async function toggleItem(item, rerender) {
+  async function toggleYear(item, rerender, key) {
+    const f = focusOcc(item), o = yearOccs(item).find((x) => x.key === key) || f, on = !o.done, focus = o.key === f.key;
+    const before = { soon: item.soon, soonBefore: item.soonBefore };
+    setDoneKey(item, o.key, on);
+    if (on && focus) { item.soonBefore = !!item.soon; item.soon = false; }
+    else if (!on && item.soonBefore) { item.soon = true; item.soonBefore = false; }
+    item.updatedAt = Date.now();
+    haptic(on ? 14 : 8);
+    await put('items', item);
+    rerender();
+    // 過ぎた分は済ませると一覧から消えるので、元に戻せるようにする
+    if (on && o.kind === 'over') showToast('「' + item.title + '」の' + o.label + '分を済ませました', async () => {
+      const it = state.items.find((i) => i.id === item.id); if (!it) return;
+      setDoneKey(it, o.key, false); Object.assign(it, before); it.updatedAt = Date.now();
+      await put('items', it); renderList();
+    });
+  }
+  async function toggleItem(item, rerender, key) {
+    if (item.freq === 'yearly') return toggleYear(item, rerender, key);
     const willComplete = !isDone(item);
     if (willComplete && item.freq === 'monthly' && item.blocked) { showToast('ブロック中です。スワイプで解除できます'); return; }
     item.donePeriod = willComplete ? periodKeyOf(item) : null;
-    if (!willComplete && item.doneNext === periodKey(item.freq)) item.doneNext = null;   // 去年のうちに先に済ませた分も外す
     // 単発: 完了時刻を記録（翌日の終わりまでグレーで残し、その後で過去へ）
     if (item.freq === 'once') item.doneAt = willComplete ? Date.now() : null;
     if (willComplete) { item.soonBefore = !!item.soon; item.soon = false; }
@@ -1290,25 +1307,6 @@
 
   $('#listScroll').addEventListener('click', async (e) => {
     if (state.reordering) return;  // 並べ替え中はタップでチェックしない
-    // 来年の分を先に済ませる
-    const nx = e.target.closest('[data-nextid]');
-    if (nx) {
-      const item = state.items.find((i) => i.id === nx.dataset.nextid); if (!item) return;
-      // ほかの行と同じタップ設定（ダブルタップ設定なら2回で切り替え）
-      if (tapMode() !== 'single') {
-        const now = Date.now(), key = 'next:' + item.id;
-        if (!(lastTap.id === key && now - lastTap.t < DOUBLE_MS)) { lastTap = { id: key, t: now }; haptic(6); return; }
-        lastTap = { id: null, t: 0 };
-      }
-      const on = !isDoneNext(item);
-      item.doneNext = on ? nextYearKey() : null;
-      item.updatedAt = Date.now();
-      haptic(on ? 14 : 8);
-      await put('items', item);
-      renderList();
-      showToast(on ? '「' + item.title + '」の' + nextYearKey() + '年分を済ませました' : '「' + item.title + '」の' + nextYearKey() + '年分を戻しました');
-      return;
-    }
     // 残件リマインドのタップ → 該当タブへ
     const rm = e.target.closest('.reminder');
     if (rm) {
@@ -1346,9 +1344,9 @@
     if (suppressClick) return;            // スワイプ直後のタップは無視
     if (swipedRow) { closeSwipedRow(); return; }  // 開いてる行を閉じるだけ
     const item = state.items.find((i) => i.id === row.dataset.id);
-    if (item && offSeason(item)) { showToast('「' + item.title + '」は' + item.seasonFrom + '月からです'); return; }
+    if (item && row.classList.contains('wait')) { showToast('「' + item.title + '」は' + item.seasonFrom + '月からです'); return; }
     if (item && item.freq === 'monthly' && item.blocked && !isDone(item)) { haptic(6); showToast('ブロック中です。スワイプで解除できます'); return; }
-    if (item) await requestToggle(item, renderList);
+    if (item) await requestToggle(item, renderList, row.dataset.occ);
   });
 
   // ---------- 長押しでメモだけ見る ----------
@@ -1418,7 +1416,6 @@
     if (e.target.closest('.row-act')) return;   // アクションボタンのタップはクリック処理に任せる
     const row = e.target.closest('.routine-row');
     if (!row) { closeSwipedRow(); return; }
-    if (row.dataset.nextid) return;              // 来年の分はスワイプしない
     sw = { row, x: e.touches[0].clientX, y: e.touches[0].clientY,
            base: swipedRow === row ? -actW(row) : 0, dir: null, tx: 0, moved: false };
   }, { passive: true });
@@ -1660,7 +1657,7 @@
     if (state.editingId) {
       const item = state.items.find((i) => i.id === state.editingId);
       if (item) {
-        if (item.freq !== state.sheetFreq) item.donePeriod = null; // 周期変更時はリセット
+        if (item.freq !== state.sheetFreq) { item.donePeriod = null; item.doneNext = null; item.doneKeys = null; item.occFrom = Date.now(); } // 周期変更時はリセット
         item.title = title;
         item.memo = $('#memoInput').value.trim();
         item.freq = state.sheetFreq;
@@ -1670,7 +1667,7 @@
         item.dueMonth = state.sheetFreq === 'yearly' && !season ? (state.sheetDue || null) : null;
         item.seasonFrom = season ? Number($('#seasonFrom').value) : null;
         item.seasonTo = season ? Number($('#seasonTo').value) : null;
-        if (season && wasKey !== seasonKey(item)) item.donePeriod = null;   // 期間を変えたら完了は外す
+        if (season && wasKey !== seasonKey(item)) { item.donePeriod = null; item.doneKeys = (item.doneKeys || []).filter((k) => k[0] !== 's'); }   // 期間を変えたら完了は外す
         item.oneOff = false;
         item.dueDate = dueDate;
         item.targetDate = targetDate;
@@ -1867,6 +1864,8 @@
     if (btn.dataset.act === 'restore') {
       item.archivedAt = null;
       item.donePeriod = null;
+      item.doneKeys = null;
+      item.occFrom = Date.now();   // やめていたあいだの年は、やり残しにしない
       item.doneAt = null;
       item.updatedAt = Date.now();
       await put('items', item);
